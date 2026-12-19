@@ -147,7 +147,6 @@
     <string name="import_confirm">将内容导入“%1$s”，同名文件会被覆盖，是否继续？</string>
     <string name="import_done">导入完成</string>
     <string name="import_failed">导入失败</string>
-    <string name="import_cancelled">导入已取消</string>
     <string name="custom_directory_required">请先选择自定义图标目录</string>
     <string name="custom_directory_unusable">无法使用自定义图标目录</string>
     <string name="custom_directory_previous_unusable">无法使用之前的自定义图标目录</string>

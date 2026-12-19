@@ -5,7 +5,7 @@ import java.io.IOException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** 只打包缓存清单中已校验的文件，不包含临时文件或其他额外内容 */
+/** 按快照清单将本地缓存的 history 图标存档打包为 zip，出错或取消时清理半成品 */
 class ArchivePacker(private val ensureActive: () -> Unit = {}) {
     fun pack(root: File, paths: List<String>, output: File) {
         val canonicalRoot = root.canonicalFile

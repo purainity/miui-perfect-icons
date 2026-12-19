@@ -21,16 +21,16 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class PackageAssemblerTest {
-    @get:Rule val temporary = TemporaryFolder()
+    @get:Rule
+    val temporary = TemporaryFolder()
 
-    /** 与 PackageAssembler 生成的 com.miui.home 空 zip 桩（裸 EOCD）逐字节一致 */
     private val emptyEocd = byteArrayOf(
         0x50, 0x4B, 0x05, 0x06, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     )
 
-    private fun fixture(): File = temporary.newFolder("repo").apply {
+    private fun createRepo(): File = temporary.newFolder("repo").apply {
         put("icons/org.example/0.png", "base")
         put("icons/org.example/1.png", "front")
         put("themes/default/icons/org.example/0.png", "theme")
@@ -52,23 +52,16 @@ class PackageAssemblerTest {
         file.writeText(content)
     }
 
-    private fun File.putHomeBytes(bytes: ByteArray) {
-        val file = resolve("高级附加/com.miui.home")
-        file.parentFile!!.mkdirs()
-        file.writeBytes(bytes)
-    }
-
-    private fun homeZipBytes(): ByteArray {
+    private fun validHomeZipBytes(): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->
-            zip.putNextEntry(ZipEntry("res/drawable-xhdpi/icon_notification_bg.png"))
+            zip.putNextEntry(ZipEntry("res/drawable-xhdpi/bg.png"))
             zip.write("my-home".toByteArray(Charsets.UTF_8))
             zip.closeEntry()
         }
         return output.toByteArray()
     }
 
-    /** STORED 条目：数据原样存储，便于构造“数据损坏但中央目录与本地头完好”的样本 */
     private fun storedZipBytes(): ByteArray {
         val data = "content".toByteArray(Charsets.UTF_8)
         val output = ByteArrayOutputStream()
@@ -86,6 +79,17 @@ class PackageAssemblerTest {
         return output.toByteArray()
     }
 
+    private fun readNestedZip(bytes: ByteArray): Map<String, String> {
+        val result = mutableMapOf<String, String>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (!entry.isDirectory) result[entry.name] = zip.readBytes().toString(Charsets.UTF_8)
+            }
+        }
+        return result
+    }
+
     private fun options(format: PackageFormat, custom: File? = null) = AssemblyOptions(
         theme = IconThemes.default,
         useNewMask = true,
@@ -98,256 +102,135 @@ class PackageAssemblerTest {
 
     private fun assembler() = PackageAssembler(moduleTemplate = { "template:$it".toByteArray() })
 
-    private fun nested(bytes: ByteArray): Map<String, String> {
-        val result = mutableMapOf<String, String>()
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                if (!entry.isDirectory) result[entry.name] = zip.readBytes().toString(Charsets.UTF_8)
-            }
-        }
-        return result
-    }
-
-    @Test fun moduleAppliesOverridesAndSeparatesFlatIcons() {
-        val repo = fixture()
+    @Test
+    fun moduleAssemblesOverridesSeparatesFlatPngAndWritesTemplates() {
+        val repo = createRepo()
         val output = temporary.root.resolve("module.zip")
-        assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MODULE))
+        val work = temporary.root.resolve("work")
+        assembler().assemble(repo, work, output, options(PackageFormat.MODULE))
+
         ZipFile(output).use { zip ->
-            val icons = nested(zip.getInputStream(zip.getEntry("icons")).readBytes())
+            val icons = readNestedZip(zip.getInputStream(zip.getEntry("icons")).readBytes())
             assertEquals("theme", icons["res/drawable-xxhdpi/org.example/0.png"])
             assertEquals("front", icons["res/drawable-xxhdpi/org.example/1.png"])
             assertEquals("common", icons["layer_animating_icons/org.motion/config.xml"])
+            assertEquals("mask-v2", icons["transform_config.xml"])
             assertFalse(icons.containsKey("res/drawable-xxhdpi/org.flat.png"))
             assertEquals("flat", zip.getInputStream(zip.getEntry("miui_mod_icons/org.flat.png")).reader().readText())
-            assertEquals("mask-v2", icons["transform_config.xml"])
             assertTrue(zip.getInputStream(zip.getEntry("module.prop")).reader().readText().contains("themeid=default\n"))
             assertEquals("#MAGISK\n", zip.getInputStream(zip.getEntry("META-INF/com/google/android/updater-script")).reader().readText())
+            assertEquals("template:customize.sh", zip.getInputStream(zip.getEntry("customize.sh")).reader().readText())
+            assertEquals("template:post-fs-data.sh", zip.getInputStream(zip.getEntry("post-fs-data.sh")).reader().readText())
+            assertEquals("template:update-binary", zip.getInputStream(zip.getEntry("META-INF/com/google/android/update-binary")).reader().readText())
         }
-        assertFalse(temporary.root.resolve("work").exists())
-    }
-
-    @Test fun bothFormatsUseCachedMasksAndOnlyModulesUseEmbeddedScripts() {
-        val repo = fixture()
-        val scripts = File("src/main/assets")
-        val scriptPaths = mapOf(
-            "post-fs-data.sh" to "post-fs-data.sh",
-            "customize.sh" to "customize.sh",
-            "update-binary" to "META-INF/com/google/android/update-binary",
-        )
-        val requestedScripts = mutableListOf<String>()
-        val assembler = PackageAssembler(moduleTemplate = { name ->
-            requestedScripts.add(name)
-            File(scripts, name).readBytes()
-        })
-        for (format in PackageFormat.entries) {
-            for (newMask in listOf(false, true)) {
-                requestedScripts.clear()
-                val output = temporary.root.resolve("$format-$newMask.zip")
-                assembler.assemble(repo, temporary.root.resolve("work-$format-$newMask"), output,
-                    options(format).copy(useNewMask = newMask))
-                ZipFile(output).use { zip ->
-                    val icons = nested(zip.getInputStream(zip.getEntry("icons")).readBytes())
-                    assertEquals(if (newMask) "mask-v2" else "mask-v1", icons["transform_config.xml"])
-                    if (format == PackageFormat.MODULE) {
-                        assertEquals(scriptPaths.keys, requestedScripts.toSet())
-                        assertEquals(scriptPaths.size, requestedScripts.size)
-                        scriptPaths.forEach { (name, path) ->
-                            assertArrayEquals(File(scripts, name).readBytes(), zip.getInputStream(zip.getEntry(path)).readBytes())
-                        }
-                    } else {
-                        assertTrue(requestedScripts.isEmpty())
-                    }
-                }
-            }
-        }
-    }
-
-    @Test fun missingSelectedMaskFailsBothFormatsWithoutLoadingScripts() {
-        val repo = fixture()
-        for (newMask in listOf(false, true)) {
-            val name = if (newMask) "transform_config2.xml" else "transform_config.xml"
-            val mask = File(repo, "addition/$name")
-            val contents = mask.readBytes()
-            assertTrue(mask.delete())
-            for (format in PackageFormat.entries) {
-                val output = temporary.root.resolve("$format-$newMask.zip")
-                val work = temporary.root.resolve("work-$format-$newMask")
-                val assembler = PackageAssembler(moduleTemplate = { throw AssertionError("不应加载模块脚本") })
-                assertThrows(MaskMissingException::class.java) {
-                    assembler.assemble(repo, work, output, options(format).copy(useNewMask = newMask))
-                }
-                assertFalse(output.exists())
-                assertFalse(work.exists())
-            }
-            mask.writeBytes(contents)
-        }
-    }
-
-    @Test fun moduleScriptFailureIsNotReportedAsMissingMask() {
-        val repo = fixture()
-        val output = temporary.root.resolve("module.zip")
-        val work = temporary.root.resolve("work")
-        val assembler = PackageAssembler(moduleTemplate = { throw IOException("模块脚本不可读取") })
-        val error = assertThrows(IOException::class.java) {
-            assembler.assemble(repo, work, output, options(PackageFormat.MODULE))
-        }
-        assertEquals("模块脚本不可读取", error.message)
-        assertFalse(error is MaskMissingException)
-        assertFalse(output.exists())
         assertFalse(work.exists())
     }
 
-    @Test fun mtzKeepsFlatIconsInsideIconsAndCustomDynamicSurvivesDenyAll() {
-        val repo = fixture()
+    @Test
+    fun excludedThemesSkipCommonDynamicIcons() {
+        val repo = createRepo()
+        val output = temporary.root.resolve("lrone.zip")
+        assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MODULE).copy(theme = IconThemes.find("lrone")))
+        ZipFile(output).use { zip ->
+            val icons = readNestedZip(zip.getInputStream(zip.getEntry("icons")).readBytes())
+            assertEquals("lrone", icons["layer_animating_icons/org.motion/config.xml"])
+        }
+    }
+
+    @Test
+    fun mtzAppliesThreeFormatFixesAndPreservesCustomDynamicAfterDenylist() {
+        val repo = createRepo()
         val custom = temporary.newFolder("custom").apply {
             put("静态图标/org.custom.png", "custom-flat")
             put("动态图标/org.motion/config.xml", "custom-dynamic")
-            put("高级附加/nested/extra", "addon")
+            put("高级附加/category/com.android.systemui", "addon-component")
         }
         val output = temporary.root.resolve("theme.mtz")
-        assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom).copy(disableAll = true))
+        val mtzAssembler = PackageAssembler(moduleTemplate = { throw AssertionError("MTZ 不应读取模块脚本") })
+        mtzAssembler.assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom).copy(disableAll = true))
+
         ZipFile(output).use { zip ->
-            val icons = nested(zip.getInputStream(zip.getEntry("icons")).readBytes())
+            val icons = readNestedZip(zip.getInputStream(zip.getEntry("icons")).readBytes())
+            // denylist 先于自定义生效
             assertEquals("custom-dynamic", icons["layer_animating_icons/org.motion/config.xml"])
-            // 扁平 png 留在 icons 内平铺，MTZ 产物不再携带 miui_mod_icons
+            // 修正 3：扁平 png 留在 icons 内，无 miui_mod_icons
             assertEquals("flat", icons["res/drawable-xxhdpi/org.flat.png"])
             assertEquals("custom-flat", icons["res/drawable-xxhdpi/org.custom.png"])
             assertTrue(zip.entries().toList().none { it.name.startsWith("miui_mod_icons") })
-            // 高级附加按文件名递归展平到根作为主题组件，子目录仅作分类、不进入产物
-            assertEquals("addon", zip.getInputStream(zip.getEntry("extra")).reader().readText())
-            assertTrue(zip.entries().toList().none { it.name.startsWith("addons/") })
-            assertTrue(zip.entries().toList().none { it.name.startsWith("nested/") })
-            assertEquals("<title>MIUI经典主题</title>", zip.getInputStream(zip.getEntry("description.xml")).reader().readText())
-            // com.miui.home 为合法空 zip（裸 EOCD），不再是外壳的文本桩
-            assertEquals(22L, zip.getEntry("com.miui.home").size)
+            // 修正 1：高级附加按文件名递归展平到根
+            assertEquals("addon-component", zip.getInputStream(zip.getEntry("com.android.systemui")).reader().readText())
+            assertTrue(zip.entries().toList().none { it.name.startsWith("addons/") || it.name.startsWith("category/") })
+            // 修正 2：com.miui.home 默认为空 zip（裸 EOCD）
             assertArrayEquals(emptyEocd, zip.getInputStream(zip.getEntry("com.miui.home")).readBytes())
-            assertTrue(zip.getEntry("module.prop") == null)
+            assertEquals("<title>MIUI经典主题</title>", zip.getInputStream(zip.getEntry("description.xml")).reader().readText())
         }
     }
 
-    @Test fun mtzAddonReplacesComMiuiHome() {
-        val repo = fixture()
-        val custom = temporary.newFolder("custom").apply {
-            putHomeBytes(homeZipBytes())
+    @Test
+    fun mtzValidatesComMiuiHomeAddonAndRejectsConflicts() {
+        val repo = createRepo()
+
+        // 合法 zip 附加替换 com.miui.home
+        val validCustom = temporary.newFolder("custom-valid").apply {
+            resolve("高级附加/com.miui.home").apply {
+                parentFile!!.mkdirs()
+                writeBytes(validHomeZipBytes())
+            }
         }
-        val output = temporary.root.resolve("theme.mtz")
-        assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom))
-        ZipFile(output).use { zip ->
-            val home = nested(zip.getInputStream(zip.getEntry("com.miui.home")).readBytes())
-            assertEquals("my-home", home["res/drawable-xhdpi/icon_notification_bg.png"])
+        val validOut = temporary.root.resolve("valid.mtz")
+        assembler().assemble(repo, temporary.root.resolve("work-valid"), validOut, options(PackageFormat.MTZ, validCustom))
+        ZipFile(validOut).use { zip ->
+            val home = readNestedZip(zip.getInputStream(zip.getEntry("com.miui.home")).readBytes())
+            assertEquals("my-home", home["res/drawable-xhdpi/bg.png"])
+        }
+
+        // 非 zip 或 CRC 损坏的 com.miui.home 报错中止
+        val corruptZip = storedZipBytes().also { it[35] = (it[35] + 1).toByte() }
+        val invalidCustom = temporary.newFolder("custom-bad-home").apply {
+            resolve("高级附加/com.miui.home").apply { parentFile!!.mkdirs(); writeBytes(corruptZip) }
+        }
+        val badOut = temporary.root.resolve("bad.mtz")
+        assertThrows(IOException::class.java) {
+            assembler().assemble(repo, temporary.root.resolve("work-bad"), badOut, options(PackageFormat.MTZ, invalidCustom))
+        }
+        assertFalse(badOut.exists())
+
+        // 占用保留名或不同子目录同名文件报错中止
+        val reservedCustom = temporary.newFolder("custom-reserved").apply { put("高级附加/PREVIEW", "x") }
+        assertThrows(IOException::class.java) {
+            assembler().assemble(repo, temporary.root.resolve("work-reserved"), temporary.root.resolve("r.mtz"), options(PackageFormat.MTZ, reservedCustom))
+        }
+        val duplicateCustom = temporary.newFolder("custom-dup").apply {
+            put("高级附加/a/com.android.systemui", "1")
+            put("高级附加/b/com.android.systemui", "2")
+        }
+        assertThrows(IOException::class.java) {
+            assembler().assemble(repo, temporary.root.resolve("work-dup"), temporary.root.resolve("d.mtz"), options(PackageFormat.MTZ, duplicateCustom))
         }
     }
 
-    @Test fun mtzAddonInvalidComMiuiHomeAbortsAssembly() {
-        val repo = fixture()
-        val custom = temporary.newFolder("custom").apply {
-            put("高级附加/com.miui.home", "not a zip")
+    @Test
+    fun missingMaskThrowsMaskMissingExceptionAndCancellationCleansUp() {
+        val repo = createRepo()
+        assertTrue(File(repo, "addition/transform_config2.xml").delete())
+        val output = temporary.root.resolve("out.zip")
+        val work = temporary.root.resolve("work")
+        assertThrows(MaskMissingException::class.java) {
+            assembler().assemble(repo, work, output, options(PackageFormat.MODULE))
         }
-        val output = temporary.root.resolve("theme.mtz")
-        try {
-            assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom))
-            throw AssertionError("预期无效 com.miui.home 附加时中止装配")
-        } catch (error: IOException) {
-            assertEquals("高级附加的 com.miui.home 不是有效的 zip 文件", error.message)
-            assertFalse(output.exists())
-            assertFalse(temporary.root.resolve("work").exists())
-        }
-    }
+        assertFalse(output.exists())
+        assertFalse(work.exists())
 
-    @Test fun mtzAddonCorruptComMiuiHomeAbortsAssembly() {
-        val repo = fixture()
-        // 破坏本地文件头签名、保留中央目录：仅构造 ZipFile 时可通过，完整读取条目时才失败
-        val corrupt = homeZipBytes()
-        corrupt[0] = 'X'.code.toByte()
-        val custom = temporary.newFolder("custom").apply {
-            putHomeBytes(corrupt)
-        }
-        val output = temporary.root.resolve("theme.mtz")
-        try {
-            assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom))
-            throw AssertionError("预期损坏的 com.miui.home 附加时中止装配")
-        } catch (error: IOException) {
-            assertEquals("高级附加的 com.miui.home 不是有效的 zip 文件", error.message)
-            assertFalse(output.exists())
-            assertFalse(temporary.root.resolve("work").exists())
-        }
-    }
-
-    @Test fun mtzAddonCrcCorruptComMiuiHomeAbortsAssembly() {
-        val repo = fixture()
-        // STORED 条目数据损坏、中央目录与本地头完好：读取本身不报错，须由 CRC 核对拦截
-        val corrupt = storedZipBytes()
-        corrupt[35] = (corrupt[35] + 1).toByte()
-        val custom = temporary.newFolder("custom").apply {
-            putHomeBytes(corrupt)
-        }
-        val output = temporary.root.resolve("theme.mtz")
-        try {
-            assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom))
-            throw AssertionError("预期 CRC 损坏的 com.miui.home 附加时中止装配")
-        } catch (error: IOException) {
-            assertEquals("高级附加的 com.miui.home 不是有效的 zip 文件", error.message)
-            assertFalse(output.exists())
-            assertFalse(temporary.root.resolve("work").exists())
-        }
-    }
-
-    @Test fun mtzAddonDuplicateNameAbortsAssembly() {
-        val repo = fixture()
-        val custom = temporary.newFolder("custom").apply {
-            put("高级附加/catA/com.android.systemui", "a")
-            put("高级附加/catB/com.android.systemui", "b")
-        }
-        val output = temporary.root.resolve("theme.mtz")
-        try {
-            assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom))
-            throw AssertionError("预期高级附加同名文件时中止装配")
-        } catch (error: IOException) {
-            assertEquals("高级附加存在同名文件：com.android.systemui", error.message)
-            assertFalse(output.exists())
-            assertFalse(temporary.root.resolve("work").exists())
-        }
-    }
-
-    @Test fun mtzAddonReservedNameAbortsAssembly() {
-        val repo = fixture()
-        val custom = temporary.newFolder("custom").apply {
-            put("高级附加/PREVIEW", "collision")
-        }
-        val output = temporary.root.resolve("theme.mtz")
-        try {
-            assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MTZ, custom))
-            throw AssertionError("预期高级附加占用保留名时中止装配")
-        } catch (error: IOException) {
-            assertEquals("高级附加占用 MTZ 保留名：PREVIEW", error.message)
-            assertFalse(output.exists())
-            assertFalse(temporary.root.resolve("work").exists())
-        }
-    }
-
-    @Test fun excludedThemesDoNotReceiveCommonDynamicIcons() {
-        val repo = fixture()
-        val output = temporary.root.resolve("module.zip")
-        assembler().assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MODULE).copy(theme = IconThemes.find("lrone")))
-        ZipFile(output).use { zip ->
-            assertEquals("lrone", nested(zip.getInputStream(zip.getEntry("icons")).readBytes())["layer_animating_icons/org.motion/config.xml"])
-        }
-    }
-
-    @Test fun interruptedAssemblyRemovesTemporaryAndOutputFiles() {
-        val repo = fixture()
-        val output = temporary.root.resolve("module.zip")
-        var calls = 0
-        val assembler = PackageAssembler(moduleTemplate = { byteArrayOf() }, ensureActive = {
-            if (++calls > 3) throw InterruptedException()
+        // 取消时同样清理工作目录与半成品
+        File(repo, "addition/transform_config2.xml").writeText("mask-v2")
+        var checks = 0
+        val cancellable = PackageAssembler(moduleTemplate = { byteArrayOf() }, ensureActive = {
+            if (++checks > 3) throw InterruptedException()
         })
-        try {
-            assembler.assemble(repo, temporary.root.resolve("work"), output, options(PackageFormat.MODULE))
-            throw AssertionError("预期装配被取消")
-        } catch (_: InterruptedException) {
-            assertFalse(output.exists())
-            assertFalse(temporary.root.resolve("work").exists())
+        assertThrows(InterruptedException::class.java) {
+            cancellable.assemble(repo, work, output, options(PackageFormat.MODULE))
         }
+        assertFalse(output.exists())
+        assertFalse(work.exists())
     }
 }

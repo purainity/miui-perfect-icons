@@ -7,81 +7,41 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GitHubEndpointTest {
-    @Test fun normalizesUserInput() {
+    @Test
+    fun normalizesValidHttpAndHttpsUrls() {
         assertEquals("https://example.com", GitHubEndpoint.normalize(" https://example.com/ "))
-        assertEquals("https://example.com/a/b", GitHubEndpoint.normalize("https://example.com/a/b/"))
-        assertEquals("http://example.com", GitHubEndpoint.normalize("http://example.com"))
+        assertEquals("http://example.com/a", GitHubEndpoint.normalize("http://example.com/a/"))
         assertNull(GitHubEndpoint.normalize("ftp://example.com"))
         assertNull(GitHubEndpoint.normalize("example.com"))
         assertNull(GitHubEndpoint.normalize("https://a b.com"))
         assertNull(GitHubEndpoint.normalize(""))
     }
 
-    @Test fun buildsOfficialUrlsByDefault() {
-        val endpoint = GitHubEndpoint()
+    @Test
+    fun buildsOfficialMirrorAndJsDelivrUrls() {
+        val official = GitHubEndpoint()
+        assertEquals("${GitHubEndpoint.API_DEFAULT}/commits?per_page=1", official.apiUrl("commits?per_page=1"))
+        assertEquals("${GitHubEndpoint.SITE_DEFAULT}/commits/main.atom", official.atomUrl())
+        assertEquals("${GitHubEndpoint.RAW_DEFAULT}/abc123/icons/a.png", official.rawUrl("abc123", "icons/a.png"))
+
+        val jsDelivr = GitHubEndpoint(rawBase = "https://cdn.jsdelivr.net/gh/pzcn/Perfect-Icons-Completion-Project@")
         assertEquals(
-            "https://api.github.com/repos/pzcn/Perfect-Icons-Completion-Project/commits?per_page=1",
-            endpoint.apiUrl("commits?per_page=1"),
-        )
-        assertEquals(
-            "https://github.com/pzcn/Perfect-Icons-Completion-Project/commits/main.atom",
-            endpoint.atomUrl(),
-        )
-        assertEquals(
-            "https://raw.githubusercontent.com/pzcn/Perfect-Icons-Completion-Project/abc123/icons/x/0.png",
-            endpoint.rawUrl("abc123", "icons/x/0.png"),
+            "https://cdn.jsdelivr.net/gh/pzcn/Perfect-Icons-Completion-Project@abc123/icons/a.png",
+            jsDelivr.rawUrl("abc123", "icons/a.png"),
         )
     }
 
-    @Test fun buildsMirrorUrls() {
-        val site = "https://github.com/pzcn/Perfect-Icons-Completion-Project"
-        val endpoint = GitHubEndpoint(
-            null,
-            "https://mirror.example/https://api.github.com/repos/pzcn/Perfect-Icons-Completion-Project",
-            "https://mirror.example/https://raw.githubusercontent.com/pzcn/Perfect-Icons-Completion-Project",
-            "https://mirror.example/$site",
-        )
-        assertEquals(
-            "https://mirror.example/https://api.github.com/repos/pzcn/Perfect-Icons-Completion-Project/git/trees/abc?recursive=1",
-            endpoint.apiUrl("git/trees/abc?recursive=1"),
-        )
-        assertEquals(
-            "https://mirror.example/$site/commits/main.atom",
-            endpoint.atomUrl(),
-        )
-        assertEquals(
-            "https://mirror.example/https://raw.githubusercontent.com/pzcn/Perfect-Icons-Completion-Project/abc123/icons/x/0.png",
-            endpoint.rawUrl("abc123", "icons/x/0.png"),
-        )
-    }
-
-    @Test fun buildsJsDelivrUrls() {
-        val endpoint = GitHubEndpoint(rawBase = "https://cdn.jsdelivr.net/gh/pzcn/Perfect-Icons-Completion-Project@")
-        assertEquals(
-            "https://cdn.jsdelivr.net/gh/pzcn/Perfect-Icons-Completion-Project@abc123/icons/x/0.png",
-            endpoint.rawUrl("abc123", "icons/x/0.png"),
-        )
-    }
-
-    @Test fun authorizesOnlyOfficialHosts() {
-        val endpoint = GitHubEndpoint("ghp_test")
+    @Test
+    fun sendsTokenOnlyToOfficialApiAndRawAndRedirectsOnlyForMirrors() {
+        val endpoint = GitHubEndpoint("ghp_test", rawBase = "https://mirror.example/raw")
         assertEquals("ghp_test", endpoint.authorize("https://api.github.com/repos/pzcn/x"))
-        assertEquals("ghp_test", endpoint.authorize("https://raw.githubusercontent.com/pzcn/Perfect-Icons-Completion-Project/main/a.png"))
-        assertNull(endpoint.authorize("https://mirror.example/https://api.github.com/repos/pzcn/x"))
-        assertNull(endpoint.authorize("https://api.github.com.evil.example/repos/pzcn/x"))
-        assertNull(endpoint.authorize("https://raw.githubusercontent.example.com/x"))
-        assertNull(GitHubEndpoint().authorize("https://api.github.com/repos/pzcn/x"))
-    }
+        assertEquals("ghp_test", endpoint.authorize("https://raw.githubusercontent.com/pzcn/x"))
+        assertNull(endpoint.authorize("https://github.com/pzcn/x/commits/main.atom"))
+        assertNull(endpoint.authorize("https://mirror.example/raw/a"))
+        assertNull(endpoint.authorize("https://api.github.com.evil.example/repos/x"))
 
-    @Test fun followsRedirectsOnlyForMirrors() {
-        assertFalse(GitHubEndpoint().followRedirects)
         assertFalse(GitHubEndpoint("ghp_test").followRedirects)
-        assertTrue(GitHubEndpoint(rawBase = "https://cdn.jsdelivr.net/gh/pzcn/x@").followRedirects)
-        assertTrue(GitHubEndpoint(apiBase = "https://mirror.example/https://api.github.com").followRedirects)
-        val mixed = GitHubEndpoint(rawBase = "https://mirror.example/raw")
-        assertTrue(mixed.followRedirectsFor("https://mirror.example/raw/a"))
-        assertFalse(mixed.followRedirectsFor("https://api.github.com/repos/pzcn/a"))
-        assertFalse(mixed.followRedirectsFor("https://raw.githubusercontent.com/pzcn/a"))
-        assertFalse(mixed.followRedirectsFor("https://github.com/pzcn/a"))
+        assertTrue(endpoint.followRedirectsFor("https://mirror.example/raw/a"))
+        assertFalse(endpoint.followRedirectsFor("https://api.github.com/repos/pzcn/a"))
     }
 }

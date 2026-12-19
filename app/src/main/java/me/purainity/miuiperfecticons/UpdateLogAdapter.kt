@@ -8,45 +8,55 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import me.purainity.miuiperfecticons.databinding.ItemCommitBinding
 import me.purainity.miuiperfecticons.engine.OriginalChangelog
-import me.purainity.miuiperfecticons.ui.UpdateLogPages
 
-/** 复用日志行，只在滚动到末尾时展示下一批原版日志 */
-class UpdateLogAdapter(private val header: View, private val open: (String) -> Unit) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
-    private val pages = UpdateLogPages<OriginalChangelog.Entry>()
+/** 复用日志列表项并按批分页展示，避免一次创建整份原版更新日志的所有视图 */
+class UpdateLogAdapter(
+    private val header: View,
+    private val openUrl: (String) -> Unit,
+    private val pageSize: Int = 25,
+) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
+    private var allItems = emptyList<OriginalChangelog.Entry>()
+    private var visibleCount = 0
 
     fun replace(entries: List<OriginalChangelog.Entry>) {
-        val previous = (0 until pages.visibleCount).map(pages::item)
-        pages.replace(entries)
-        val current = (0 until pages.visibleCount).map(pages::item)
-        // 表头固定在位置 0；日志条目没有可用的唯一标识
-        DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-            override fun getOldListSize() = previous.size + 1
-            override fun getNewListSize() = current.size + 1
-            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
-                if (oldItemPosition == 0 || newItemPosition == 0) oldItemPosition == newItemPosition
-                else previous[oldItemPosition - 1] == current[newItemPosition - 1]
-            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int) = true
-        }, false).dispatchUpdatesTo(this)
+        val previous = allItems.take(visibleCount)
+        allItems = entries.toList()
+        visibleCount = minOf(pageSize, allItems.size)
+        val current = allItems.take(visibleCount)
+        // 位置 0 固定为顶部信息与操作区表头
+        DiffUtil.calculateDiff(
+            object : DiffUtil.Callback() {
+                override fun getOldListSize() = previous.size + 1
+                override fun getNewListSize() = current.size + 1
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean =
+                    if (oldItemPosition == 0 || newItemPosition == 0) oldItemPosition == newItemPosition
+                    else previous[oldItemPosition - 1] == current[newItemPosition - 1]
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int) = true
+            },
+            false,
+        ).dispatchUpdatesTo(this)
     }
 
     fun loadNextPage(): Boolean {
-        val first = pages.visibleCount + 1
-        val added = pages.loadNext()
-        if (added > 0) notifyItemRangeInserted(first, added)
+        val previous = visibleCount
+        visibleCount = minOf(visibleCount + pageSize, allItems.size)
+        val added = visibleCount - previous
+        if (added > 0) notifyItemRangeInserted(previous + 1, added)
         return added > 0
     }
 
-    override fun getItemCount(): Int = pages.visibleCount + 1
-    override fun getItemViewType(position: Int): Int = if (position == 0) 0 else 1
+    override fun getItemCount(): Int = visibleCount + 1
+
+    override fun getItemViewType(position: Int): Int = if (position == 0) VIEW_HEADER else VIEW_ENTRY
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-        if (viewType == 0) return HeaderHolder(header)
+        if (viewType == VIEW_HEADER) return HeaderHolder(header)
         return EntryHolder(ItemCommitBinding.inflate(LayoutInflater.from(parent.context), parent, false))
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         if (holder !is EntryHolder) return
-        val entry = pages.item(position - 1)
+        val entry = allItems[position - 1]
         val row = holder.binding
         row.date.text = OriginalChangelog.localDate(entry.date)
         val (title, details) = OriginalChangelog.splitMessage(entry.message)
@@ -56,16 +66,21 @@ class UpdateLogAdapter(private val header: View, private val open: (String) -> U
         row.author.text = entry.author?.let { row.root.context.getString(R.string.updates_author, it) }.orEmpty()
         row.author.visibility = if (entry.author == null) View.GONE else View.VISIBLE
         row.external.visibility = if (entry.url == null) View.GONE else View.VISIBLE
-        row.root.setOnClickListener(if (entry.url == null) null else View.OnClickListener { open(entry.url) })
+        row.root.setOnClickListener(entry.url?.let { url -> View.OnClickListener { openUrl(url) } })
         row.root.isClickable = entry.url != null
         row.root.isFocusable = entry.url != null
     }
 
     private class HeaderHolder(header: View) : RecyclerView.ViewHolder(header)
     private class EntryHolder(val binding: ItemCommitBinding) : RecyclerView.ViewHolder(binding.root)
+
+    private companion object {
+        const val VIEW_HEADER = 0
+        const val VIEW_ENTRY = 1
+    }
 }
 
-/** 接近列表末尾时调度下一批，避免在布局和滚动回调中修改适配器 */
+/** 接近列表底部时异步追加下一页，避免在滚动回调中同步变更适配器 */
 class UpdateLogPagingListener(
     private val manager: LinearLayoutManager,
     private val adapter: UpdateLogAdapter,

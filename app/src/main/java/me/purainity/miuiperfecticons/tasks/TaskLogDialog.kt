@@ -6,21 +6,25 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.android.material.bottomsheet.BottomSheetDialogFragment
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
+import kotlinx.coroutines.launch
 import me.purainity.miuiperfecticons.R
 import me.purainity.miuiperfecticons.databinding.DialogTaskLogBinding
 import java.util.Locale
 
-/** 生成过程的任务面板（BottomSheet）：标题 + 状态文本 + 进度条，单行双按钮随状态切换 */
+/** 生成与同步过程的任务面板（BottomSheet）：标题、状态文本、进度与双按钮 */
 class TaskLogDialog : BottomSheetDialogFragment() {
     private var viewBinding: DialogTaskLogBinding? = null
-    private val listener: (TaskSnapshot) -> Unit = { render(it) }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val binding = DialogTaskLogBinding.inflate(inflater, container, false)
         viewBinding = binding
+
         binding.buttonPrimary.setOnClickListener {
             val state = TaskRuntime.current()
             when {
@@ -28,36 +32,44 @@ class TaskLogDialog : BottomSheetDialogFragment() {
                     TaskService.cancel()
                     binding.buttonPrimary.isEnabled = false
                 }
-                state.error != null -> TaskService.start(requireContext(), state.kind)
+                state.error != null -> state.kind?.let { TaskService.start(requireContext(), it) }
                 state.resultUri != null -> try {
-                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(state.resultUri, state.resultMime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW)
+                            .setDataAndType(state.resultUri, state.resultMime)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    )
                 } catch (_: ActivityNotFoundException) {
-                    Snackbar.make(binding.root, getString(R.string.task_open_failed), Snackbar.LENGTH_LONG).show()
+                    Snackbar.make(binding.root, R.string.task_open_failed, Snackbar.LENGTH_LONG).show()
                 }
             }
         }
+
         binding.buttonSecondary.setOnClickListener {
-            if (!TaskRuntime.current().running && TaskRuntime.current().canUseCache) {
+            val state = TaskRuntime.current()
+            if (!state.running && state.canUseCache && state.kind != null) {
                 MaterialAlertDialogBuilder(requireContext())
                     .setMessage(R.string.task_rate_limit_message)
                     .setNegativeButton(R.string.btn_cancel, null)
                     .setPositiveButton(R.string.task_use_cache) { _, _ ->
-                        TaskService.start(requireContext(), TaskRuntime.current().kind, true)
+                        TaskService.start(requireContext(), state.kind, useCache = true)
                     }
                     .show()
-            } else dismiss()
+            } else {
+                dismiss()
+            }
         }
+
         return binding.root
     }
 
-    override fun onStart() {
-        super.onStart()
-        TaskRuntime.observe(listener)
-    }
-
-    override fun onStop() {
-        TaskRuntime.remove(listener)
-        super.onStop()
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                TaskRuntime.state.collect(::render)
+            }
+        }
     }
 
     override fun onDestroyView() {
@@ -68,19 +80,27 @@ class TaskLogDialog : BottomSheetDialogFragment() {
     private fun render(state: TaskSnapshot) {
         val binding = viewBinding ?: return
         binding.title.text = when (state.kind) {
-            TaskService.MTZ -> getString(R.string.task_dialog_mtz)
-            TaskService.MODULE -> getString(R.string.task_dialog_module)
-            TaskService.ARCHIVE -> getString(R.string.task_dialog_archive)
-            TaskService.SYNC -> getString(R.string.task_dialog_sync)
-            else -> ""
+            TaskKind.MTZ -> getString(R.string.task_dialog_mtz)
+            TaskKind.MODULE -> getString(R.string.task_dialog_module)
+            TaskKind.ARCHIVE -> getString(R.string.task_dialog_archive)
+            TaskKind.SYNC -> getString(R.string.task_dialog_sync)
+            null -> ""
         }
         binding.title.visibility = if (binding.title.text.isNullOrEmpty()) View.GONE else View.VISIBLE
         binding.statusText.text = state.statusText.ifBlank { state.stage }
         binding.progress.visibility = if (state.running) View.VISIBLE else View.GONE
-        binding.progress.isIndeterminate = state.totalBytes <= 0
-        if (state.totalBytes > 0) binding.progress.setProgressCompat((state.completedBytes * 100 / state.totalBytes).toInt().coerceIn(0, 100), true)
-        binding.progressText.text = if (state.totalBytes > 0) String.format(Locale.getDefault(), "%.1f / %.1f MB", state.completedBytes / 1048576.0, state.totalBytes / 1048576.0) else ""
-        binding.progressText.visibility = if (state.totalBytes > 0) View.VISIBLE else View.GONE
+        binding.progress.isIndeterminate = state.totalBytes <= 0L
+        if (state.totalBytes > 0L) {
+            binding.progress.setProgressCompat((state.completedBytes * 100 / state.totalBytes).toInt().coerceIn(0, 100), true)
+        }
+        val showProgressText = state.totalBytes > 0L
+        binding.progressText.text = if (showProgressText) {
+            String.format(Locale.getDefault(), "%.1f / %.1f MB", state.completedBytes / 1048576.0, state.totalBytes / 1048576.0)
+        } else {
+            ""
+        }
+        binding.progressText.visibility = if (showProgressText) View.VISIBLE else View.GONE
+
         if (state.running) {
             binding.buttonSecondary.setText(R.string.task_background)
             binding.buttonPrimary.setText(R.string.task_cancel)
@@ -94,6 +114,7 @@ class TaskLogDialog : BottomSheetDialogFragment() {
                 else -> ""
             }
             binding.buttonPrimary.visibility = if (binding.buttonPrimary.text.isNotEmpty()) View.VISIBLE else View.GONE
+            binding.buttonPrimary.isEnabled = true
         }
     }
 }

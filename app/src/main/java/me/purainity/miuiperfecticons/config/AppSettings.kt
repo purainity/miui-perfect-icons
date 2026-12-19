@@ -1,119 +1,153 @@
 package me.purainity.miuiperfecticons.config
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
 import androidx.core.content.edit
 import me.purainity.miuiperfecticons.engine.GitHubEndpoint
 
-/** 以 SharedPreferences 持久化的全部用户配置 */
+/** 统一管理应用持久化配置与内容缓存状态（保留原有文件名与键名以兼容升级） */
 class AppSettings(context: Context) {
-    private val preferences = context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val settings = appContext.getSharedPreferences(PREFS_SETTINGS, Context.MODE_PRIVATE)
+    private val content = appContext.getSharedPreferences(PREFS_CONTENT, Context.MODE_PRIVATE)
 
     var theme: IconTheme
-        get() = IconThemes.find(preferences.getString(KEY_THEME, null))
+        get() = IconThemes.find(settings.getString(KEY_THEME, null))
         set(value) {
             require(IconThemes.all.contains(value))
-            preferences.edit { putString(KEY_THEME, value.id) }
+            settings.edit { putString(KEY_THEME, value.id) }
         }
 
     var outputDirectory: Uri?
-        get() = preferences.getString(KEY_OUTPUT_DIRECTORY, null)?.let(Uri::parse)
+        get() = settings.getString(KEY_OUTPUT_DIRECTORY, null)?.let(Uri::parse)
         set(value) {
-            preferences.edit { putString(KEY_OUTPUT_DIRECTORY, value?.toString()) }
+            settings.edit { putString(KEY_OUTPUT_DIRECTORY, value?.toString()) }
         }
 
     var customDirectory: Uri?
-        get() = preferences.getString(KEY_CUSTOM_DIRECTORY, null)?.let(Uri::parse)
-        set(value) { preferences.edit { putString(KEY_CUSTOM_DIRECTORY, value?.toString()) } }
+        get() = settings.getString(KEY_CUSTOM_DIRECTORY, null)?.let(Uri::parse)
+        set(value) {
+            settings.edit { putString(KEY_CUSTOM_DIRECTORY, value?.toString()) }
+        }
 
     var customEnabled: Boolean
-        get() = preferences.getBoolean(KEY_CUSTOM_ENABLED, false)
-        set(value) { preferences.edit { putBoolean(KEY_CUSTOM_ENABLED, value) } }
+        get() = settings.getBoolean(KEY_CUSTOM_ENABLED, false)
+        set(value) {
+            settings.edit { putBoolean(KEY_CUSTOM_ENABLED, value) }
+        }
 
     var disableAllDynamic: Boolean
-        get() = preferences.getBoolean(KEY_DISABLE_ALL, false)
-        set(value) { preferences.edit { putBoolean(KEY_DISABLE_ALL, value) } }
+        get() = settings.getBoolean(KEY_DISABLE_ALL, false)
+        set(value) {
+            settings.edit { putBoolean(KEY_DISABLE_ALL, value) }
+        }
 
     var disabledPackages: Set<String>
-        get() = preferences.getStringSet(KEY_DISABLED_PACKAGES, emptySet())?.toSet() ?: emptySet()
-        set(value) { preferences.edit { putStringSet(KEY_DISABLED_PACKAGES, value.toSet()) } }
+        get() = settings.getStringSet(KEY_DISABLED_PACKAGES, emptySet())?.toSet() ?: emptySet()
+        set(value) {
+            settings.edit { putStringSet(KEY_DISABLED_PACKAGES, value.toSet()) }
+        }
 
-    /** 反射读取 ro.miui.ui.version.code，读取失败或非数字时返回 null */
+    /** 通过 getprop 读取 ro.miui.ui.version.code（避免私有 API 反射），无法读取或非数字时返回 null */
     val systemVersion: String? by lazy {
         try {
-            // 保留现有 MIUI 版本识别；私有 API 不可用时仍沿用默认值与手动开关
-            @SuppressLint("PrivateApi")
-            val properties = Class.forName("android.os.SystemProperties")
-            (properties.getMethod("get", String::class.java).invoke(null, "ro.miui.ui.version.code") as? String)
-                ?.takeIf { it.toIntOrNull() != null }
-        } catch (_: ReflectiveOperationException) {
-            null
-        } catch (_: SecurityException) {
-            null
-        } catch (_: LinkageError) {
+            ProcessBuilder("getprop", "ro.miui.ui.version.code")
+                .start()
+                .inputStream
+                .bufferedReader()
+                .use { it.readLine().orEmpty().trim() }
+                .takeIf { it.toIntOrNull() != null }
+        } catch (_: Exception) {
             null
         }
     }
 
     var useNewMask: Boolean
-        get() = preferences.getBoolean(KEY_NEW_MASK, MaskDefaults.useNewMask(systemVersion))
+        get() = settings.getBoolean(KEY_NEW_MASK, MaskDefaults.useNewMask(systemVersion))
         set(value) {
-            preferences.edit { putBoolean(KEY_NEW_MASK, value) }
+            settings.edit { putBoolean(KEY_NEW_MASK, value) }
         }
 
-    /** GitHub 访问令牌：明文保存，界面引导使用无权限令牌（仅公开数据只读）以控制泄露风险 */
+    /** GitHub 访问令牌：明文保存于应用私有存储，仅附加于官方域名请求 */
     var githubToken: String?
-        get() = preferences.getString(KEY_GITHUB_TOKEN, null)?.trim()?.takeIf { it.isNotEmpty() }
+        get() = settings.getString(KEY_GITHUB_TOKEN, null)?.trim()?.takeIf { it.isNotEmpty() }
         set(value) {
-            preferences.edit { putString(KEY_GITHUB_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() }) }
+            settings.edit { putString(KEY_GITHUB_TOKEN, value?.trim()?.takeIf { it.isNotEmpty() }) }
         }
 
-    /** 镜像功能默认关闭，开启后仅影响 GitHub 请求的地址基址 */
+    /** 镜像开关默认关闭，开启后替换对应请求的基址 */
     var mirrorEnabled: Boolean
-        get() = preferences.getBoolean(KEY_MIRROR_ENABLED, false)
+        get() = settings.getBoolean(KEY_MIRROR_ENABLED, false)
         set(value) {
-            preferences.edit { putBoolean(KEY_MIRROR_ENABLED, value) }
+            settings.edit { putBoolean(KEY_MIRROR_ENABLED, value) }
         }
 
     var mirrorPreset: String
-        get() = preferences.getString(KEY_MIRROR_PRESET, null) ?: MirrorPresets.default.id
+        get() = settings.getString(KEY_MIRROR_PRESET, null) ?: MirrorPresets.default.id
         set(value) {
             require(MirrorPresets.all.any { it.id == value })
-            preferences.edit { putString(KEY_MIRROR_PRESET, value) }
+            settings.edit { putString(KEY_MIRROR_PRESET, value) }
         }
 
-    /** 自定义镜像的两个地址前缀，留空或非法的部分回退官方直连 */
     var mirrorCustomApi: String?
-        get() = preferences.getString(KEY_MIRROR_CUSTOM_API, null)
-        set(value) { preferences.edit { putString(KEY_MIRROR_CUSTOM_API, value?.trim()) } }
+        get() = settings.getString(KEY_MIRROR_CUSTOM_API, null)
+        set(value) {
+            settings.edit { putString(KEY_MIRROR_CUSTOM_API, value?.trim()?.takeIf { it.isNotEmpty() }) }
+        }
 
     var mirrorCustomRaw: String?
-        get() = preferences.getString(KEY_MIRROR_CUSTOM_RAW, null)
-        set(value) { preferences.edit { putString(KEY_MIRROR_CUSTOM_RAW, value?.trim()) } }
+        get() = settings.getString(KEY_MIRROR_CUSTOM_RAW, null)
+        set(value) {
+            settings.edit { putString(KEY_MIRROR_CUSTOM_RAW, value?.trim()?.takeIf { it.isNotEmpty() }) }
+        }
 
-    /** 组装当前生效的 GitHub 访问配置：镜像开启时替换基址，令牌仅在官方域名请求中附带 */
+    var cachedAnnouncement: String?
+        get() = content.getString(KEY_ANNOUNCEMENT, null)
+        set(value) {
+            content.edit { putString(KEY_ANNOUNCEMENT, value) }
+        }
+
+    var latestChangelogTime: String?
+        get() = content.getString(KEY_UPDATES_LATEST_TIME, null)
+        set(value) {
+            content.edit { putString(KEY_UPDATES_LATEST_TIME, value) }
+        }
+
+    var resourcesHaveUpdate: Boolean
+        get() = content.getBoolean(KEY_RESOURCES_HAVE_UPDATE, false)
+        set(value) {
+            content.edit { putBoolean(KEY_RESOURCES_HAVE_UPDATE, value) }
+        }
+
+    /** 组装当前生效的 GitHub 端点配置，未启用镜像时始终直连官方地址 */
     fun githubEndpoint(): GitHubEndpoint {
         val token = githubToken
         if (!mirrorEnabled) return GitHubEndpoint(token)
         val preset = MirrorPresets.find(mirrorPreset)
-        val apiBase = when {
-            preset.id == MirrorPresets.custom.id -> normalized(mirrorCustomApi) ?: GitHubEndpoint.API_DEFAULT
-            preset.apiBase != null -> preset.apiBase
-            else -> GitHubEndpoint.API_DEFAULT
+        return endpointForPreset(preset, token)
+    }
+
+    /** 计算指定镜像预设对应的端点，供镜像配置与测速共用 */
+    fun endpointForPreset(preset: MirrorPreset, token: String? = null): GitHubEndpoint {
+        val isCustom = preset.id == MirrorPresets.custom.id
+        val apiBase = if (isCustom) {
+            mirrorCustomApi?.let(GitHubEndpoint::normalize) ?: GitHubEndpoint.API_DEFAULT
+        } else {
+            preset.apiBase ?: GitHubEndpoint.API_DEFAULT
         }
-        val rawBase = when {
-            preset.id == MirrorPresets.custom.id -> normalized(mirrorCustomRaw) ?: GitHubEndpoint.RAW_DEFAULT
-            preset.rawBase != null -> preset.rawBase
-            else -> GitHubEndpoint.RAW_DEFAULT
+        val rawBase = if (isCustom) {
+            mirrorCustomRaw?.let(GitHubEndpoint::normalize) ?: GitHubEndpoint.RAW_DEFAULT
+        } else {
+            preset.rawBase ?: GitHubEndpoint.RAW_DEFAULT
         }
         val siteBase = preset.siteBase ?: GitHubEndpoint.SITE_DEFAULT
         return GitHubEndpoint(token, apiBase, rawBase, siteBase)
     }
 
-    private fun normalized(value: String?): String? = value?.let(GitHubEndpoint::normalize)
-
     private companion object {
+        const val PREFS_SETTINGS = "settings"
+        const val PREFS_CONTENT = "content"
+
         const val KEY_CUSTOM_DIRECTORY = "custom_directory"
         const val KEY_CUSTOM_ENABLED = "custom_enabled"
         const val KEY_DISABLE_ALL = "disable_all_dynamic"
@@ -126,5 +160,9 @@ class AppSettings(context: Context) {
         const val KEY_THEME = "theme_id"
         const val KEY_NEW_MASK = "use_new_mask"
         const val KEY_OUTPUT_DIRECTORY = "output_directory"
+
+        const val KEY_ANNOUNCEMENT = "announcement"
+        const val KEY_UPDATES_LATEST_TIME = "updates_latest_time"
+        const val KEY_RESOURCES_HAVE_UPDATE = "resources_have_update"
     }
 }

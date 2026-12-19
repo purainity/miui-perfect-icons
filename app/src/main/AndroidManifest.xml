@@ -32,17 +32,36 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.MiuiPerfectIcons">
+
         <service
             android:name=".tasks.TaskService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
-        <activity
-            android:name=".FeatureActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
+
         <activity
             android:name=".ThemeSelectionActivity"
             android:exported="false" />
+        <activity
+            android:name=".UpdatesActivity"
+            android:exported="false" />
+        <activity
+            android:name=".CustomIconsActivity"
+            android:exported="false" />
+        <activity
+            android:name=".DisableDynamicActivity"
+            android:exported="false" />
+        <activity
+            android:name=".AppSelectionActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".NetworkSettingsActivity"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".AboutActivity"
+            android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

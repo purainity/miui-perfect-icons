@@ -17,7 +17,7 @@ listOf("Debug", "Release").forEach { variant ->
         else -> "Signing properties are not fully configured, release builds will be unsigned"
     }
     val reportSigning = tasks.register("report${variant}Signing") {
-        description = "Reports the signing configuration status for ${variant.lowercase()} builds"
+        description = "Reports the signing configuration used when packaging the ${variant.lowercase()} APK."
         doLast { logger.lifecycle(message) }
     }
     tasks.matching { it.name == "package$variant" }.configureEach {
@@ -47,8 +47,8 @@ android {
         applicationId = "me.purainity.miuiperfecticons"
         minSdk = 29
         targetSdk = 37
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -82,13 +82,15 @@ dependencies {
     implementation(libs.androidx.activity.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.androidx.constraintlayout)
-    implementation(libs.androidx.swiperefreshlayout)
-    implementation(libs.androidx.recyclerview)
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.recyclerview)
+    implementation(libs.androidx.swiperefreshlayout)
+    implementation(libs.kotlinx.coroutines.android)
     implementation(libs.material)
+
     testImplementation(libs.junit)
-    // 纯 JVM 单元测试环境没有 Android 运行时，android.jar 里的 org.json 是只抛 "not mocked" 异常的空壳，用 JSONObject 构造夹具的测试类会直接崩溃，因此需要真实现
-    // 运行时不受影响：APP 使用 Android 自带的 org.json，此依赖仅进入测试的 classpath
+    // 纯 JVM 单元测试环境没有 Android 运行时自带的 org.json 实现，需补充标准实现供测试解析与构造 JSON
     testImplementation(libs.json)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(libs.androidx.junit)
